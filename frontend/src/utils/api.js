@@ -3,6 +3,19 @@ export function getApiBase() {
   return (envUrl && envUrl.trim()) ? envUrl.trim().replace(/\/+$/, '') : './api';
 }
 
+export function isStaticOnlyHost() {
+  const envUrl = import.meta.env.VITE_API_URL;
+  if (envUrl && /^https?:\/\//i.test(envUrl.trim())) return false;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.github.io') ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.pages.dev')
+  );
+}
+
 export async function apiRequest(action, options = {}) {
   const url = `${getApiBase()}/index.php?action=${action}`;
   const isFormData = options.body instanceof FormData;

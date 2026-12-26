@@ -19,7 +19,7 @@ import {
 } from './components/Icons.jsx';
 import { CATEGORIES, PRODUCTS as SEED_PRODUCTS } from './data/products.js';
 import { STORE as BASE_STORE } from './data/store.js';
-import { apiRequest, mergeStoreSettings } from './utils/api.js';
+import { apiRequest, isStaticOnlyHost, mergeStoreSettings } from './utils/api.js';
 import {
   buildGeneralWhatsAppUrl,
   formatPrice,
@@ -69,6 +69,7 @@ export default function App() {
   }, []);
 
   const loadLiveStorefront = useCallback(async () => {
+    if (isStaticOnlyHost()) return;
     try {
       const [productsRes, settingsRes] = await Promise.all([
         apiRequest('products'),
@@ -409,13 +410,28 @@ export default function App() {
 
             <div className="hero-visual">
               <div className="hero-card hero-card-main">
-                <img src={store.heroImages[0].src} alt={store.heroImages[0].alt} />
+                <img
+                  src={store.heroImages[0].src}
+                  alt={store.heroImages[0].alt}
+                  loading="eager"
+                  decoding="async"
+                />
               </div>
               <div className="hero-card hero-card-top">
-                <img src={store.heroImages[1].src} alt={store.heroImages[1].alt} />
+                <img
+                  src={store.heroImages[1].src}
+                  alt={store.heroImages[1].alt}
+                  loading="eager"
+                  decoding="async"
+                />
               </div>
               <div className="hero-card hero-card-bottom">
-                <img src={store.heroImages[2].src} alt={store.heroImages[2].alt} />
+                <img
+                  src={store.heroImages[2].src}
+                  alt={store.heroImages[2].alt}
+                  loading="eager"
+                  decoding="async"
+                />
               </div>
               <div className="hero-float-badge">
                 <img src={store.logo} alt="" />
@@ -536,7 +552,12 @@ export default function App() {
                         }
                       }}
                     >
-                      <img src={product.image} alt={product.name} loading="lazy" />
+                      <img
+                        src={product.image}
+                        alt={product.name}
+                        loading="lazy"
+                        decoding="async"
+                      />
                       {product.badge && (
                         <span className="card-badge">{product.badge}</span>
                       )}
