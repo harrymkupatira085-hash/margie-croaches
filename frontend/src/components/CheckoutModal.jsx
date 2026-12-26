@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiRequest } from '../utils/api.js';
+import { apiRequest, isStaticOnlyHost } from '../utils/api.js';
 import {
   buildOrderMessage,
   buildWhatsAppUrl,
@@ -81,6 +81,29 @@ export default function CheckoutModal({
 
     setError('');
     setSubmitting(true);
+
+    if (isStaticOnlyHost()) {
+      const message = buildOrderMessage({
+        items,
+        customerName: cleanName,
+        contact: cleanContact,
+        paymentMethod,
+        deliveryLocation: cleanLocation,
+        orderNotes,
+        store,
+      });
+      const url = buildWhatsAppUrl(message, store.whatsappNumber);
+      setSubmitted({
+        saved: false,
+        warning:
+          'Tap the WhatsApp button below to send your ready-made order directly to Margie.',
+        orderCode: null,
+        message,
+        url,
+      });
+      setSubmitting(false);
+      return;
+    }
 
     try {
       const data = await apiRequest('orders', {
