@@ -19,7 +19,16 @@ import {
 } from './components/Icons.jsx';
 import { CATEGORIES, PRODUCTS as SEED_PRODUCTS } from './data/products.js';
 import { STORE as BASE_STORE } from './data/store.js';
-import { apiRequest, isStaticOnlyHost, mergeStoreSettings } from './utils/api.js';
+import {
+  apiRequest,
+  getBackendMode,
+  mergeStoreSettings,
+  normalizeProductAssets,
+} from './utils/api.js';
+import {
+  fetchFirebaseProducts,
+  fetchFirebaseSettings,
+} from './utils/firebaseApi.js';
 import {
   buildGeneralWhatsAppUrl,
   formatPrice,
@@ -69,20 +78,21 @@ export default function App() {
   }, []);
 
   const loadLiveStorefront = useCallback(async () => {
-    if (isStaticOnlyHost()) return;
+    const mode = getBackendMode();
+    if (mode === 'static') return;
     try {
-      const [productsRes, settingsRes] = await Promise.all([
-        apiRequest('products'),
-        apiRequest('settings'),
-      ]);
+      const [productsRes, settingsRes] =
+        mode === 'firebase'
+          ? await Promise.all([fetchFirebaseProducts(), fetchFirebaseSettings()])
+          : await Promise.all([apiRequest('products'), apiRequest('settings')]);
       if (Array.isArray(productsRes.products) && productsRes.products.length > 0) {
-        setProducts(productsRes.products);
+        setProducts(productsRes.products.map(normalizeProductAssets));
       }
       if (settingsRes.settings) {
         setStore(mergeStoreSettings(BASE_STORE, settingsRes.settings));
       }
     } catch {
-      // Keep local seed catalog when XAMPP/MySQL isn't running yet
+      // Keep local seed catalog when the backend isn't reachable yet
     }
   }, []);
 
@@ -858,6 +868,7 @@ export default function App() {
       <TrackOrderModal
         isOpen={trackOpen}
         onClose={() => setTrackOpen(false)}
+        store={store}
         currency={store.currency}
       />
 

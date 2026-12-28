@@ -1,7 +1,34 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CATEGORIES } from '../data/products.js';
-import { apiRequest, uploadProductImage } from '../utils/api.js';
+import { CATEGORIES, PRODUCTS as SEED_PRODUCTS } from '../data/products.js';
+import {
+  apiRequest,
+  getBackendMode,
+  isStaticOnlyHost,
+  normalizeProductAssets,
+  resolveAssetUrl,
+  uploadProductImage,
+} from '../utils/api.js';
+import {
+  checkFirebaseSession,
+  changeFirebasePassword,
+  createFirebaseProduct,
+  computeFirebaseStats,
+  deleteFirebaseOrder,
+  deleteFirebaseProduct,
+  fetchFirebaseOrders,
+  fetchFirebaseProducts,
+  fetchFirebaseSettings,
+  loginFirebaseAdmin,
+  logoutFirebaseAdmin,
+  saveFirebaseSettings,
+  seedFirebaseDefaults,
+  setupFirebaseAdmin,
+  updateFirebaseOrderStatus,
+  updateFirebaseProduct,
+} from '../utils/firebaseApi.js';
+import { compressImageToDataUrl } from '../utils/image.js';
 import { formatPrice } from '../utils/format.js';
+import { isFirebaseConfigured } from '../utils/firebase.js';
 import {
   IconCheck,
   IconClose,
@@ -53,6 +80,7 @@ export default function AdminPanel({
   const [hasAdmin, setHasAdmin] = useState(true);
   const [authError, setAuthError] = useState('');
   const [backendOffline, setBackendOffline] = useState('');
+  const [staticHostOnly, setStaticHostOnly] = useState(false);
 
   const [tab, setTab] = useState('orders');
   const [stats, setStats] = useState(null);
@@ -85,6 +113,26 @@ export default function AdminPanel({
   const loadSession = useCallback(async () => {
     setAuthLoading(true);
     setBackendOffline('');
+    const mode = getBackendMode();
+    if (mode === 'firebase') {
+      setStaticHostOnly(false);
+      try {
+        const data = await checkFirebaseSession();
+        setUser(data.user);
+        setHasAdmin(Boolean(data.has_admin));
+      } catch (err) {
+        setBackendOffline(err.message);
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
+    if (isStaticOnlyHost()) {
+      setStaticHostOnly(true);
+      setAuthLoading(false);
+      return;
+    }
+    setStaticHostOnly(false);
     try {
       const data = await apiRequest('session');
       setUser(data.user);
@@ -98,15 +146,34 @@ export default function AdminPanel({
 
   const loadDashboard = useCallback(async () => {
     try {
-      const [statsRes, ordersRes, productsRes, settingsRes] = await Promise.all([
-        apiRequest('stats'),
-        apiRequest('orders'),
-        apiRequest('products'),
-        apiRequest('settings'),
-      ]);
+      const mode = getBackendMode();
+      let statsRes;
+      let ordersRes;
+      let productsRes;
+      let settingsRes;
+      if (mode === 'firebase') {
+        [ordersRes, productsRes, settingsRes] = await Promise.all([
+          fetchFirebaseOrders(store.name),
+          fetchFirebaseProducts(),
+          fetchFirebaseSettings(),
+        ]);
+        if (!productsRes.products.length) {
+          await seedFirebaseDefaults(SEED_PRODUCTS, store);
+          productsRes = await fetchFirebaseProducts();
+          settingsRes = await fetchFirebaseSettings();
+        }
+        statsRes = { stats: computeFirebaseStats(productsRes.products || [], ordersRes.orders || []) };
+      } else {
+        [statsRes, ordersRes, productsRes, settingsRes] = await Promise.all([
+          apiRequest('stats'),
+          apiRequest('orders'),
+          apiRequest('products'),
+          apiRequest('settings'),
+        ]);
+      }
       setStats(statsRes.stats);
       setOrders(ordersRes.orders || []);
-      setProducts(productsRes.products || []);
+      setProducts((productsRes.products || []).map(normalizeProductAssets));
       if (settingsRes.settings) {
         setSettingsForm(settingsRes.settings);
       }
@@ -117,7 +184,7 @@ export default function AdminPanel({
         onNotify(err.message);
       }
     }
-  }, [onNotify]);
+  }, [onNotify, store]);
 
   useEffect(() => {
     loadSession();
@@ -134,10 +201,12 @@ export default function AdminPanel({
     setAuthError('');
     const form = Object.fromEntries(new FormData(e.target));
     try {
-      const data = await apiRequest('login', {
-        method: 'POST',
-        body: JSON.stringify(form),
-      });
+      const data = getBackendMode() === 'firebase'
+        ? await loginFirebaseAdmin(form)
+        : await apiRequest('login', {
+            method: 'POST',
+            body: JSON.stringify(form),
+          });
       setUser(data.user);
       onNotify(`Welcome back, ${data.user.full_name}!`);
     } catch (err) {
@@ -150,10 +219,12 @@ export default function AdminPanel({
     setAuthError('');
     const form = Object.fromEntries(new FormData(e.target));
     try {
-      const data = await apiRequest('setup_admin', {
-        method: 'POST',
-        body: JSON.stringify(form),
-      });
+      const data = getBackendMode() === 'firebase'
+        ? await setupFirebaseAdmin(form)
+        : await apiRequest('setup_admin', {
+            method: 'POST',
+            body: JSON.stringify(form),
+          });
       setHasAdmin(true);
       setUser(data.user);
       onNotify('Admin account created!');
@@ -164,7 +235,11 @@ export default function AdminPanel({
 
   async function handleLogout() {
     try {
-      await apiRequest('logout', { method: 'POST', body: '{}' });
+      if (getBackendMode() === 'firebase') {
+        await logoutFirebaseAdmin();
+      } else {
+        await apiRequest('logout', { method: 'POST', body: '{}' });
+      }
     } catch {
       // ignore
     }
@@ -174,17 +249,27 @@ export default function AdminPanel({
 
   async function handleOrderStatus(orderId, status) {
     try {
-      const data = await apiRequest(`order_status&id=${orderId}`, {
-        method: 'POST',
-        body: JSON.stringify({ status }),
-      });
+      let data;
+      if (getBackendMode() === 'firebase') {
+        const order = orders.find((o) => o.id === orderId);
+        data = await updateFirebaseOrderStatus(order, status, store.name);
+      } else {
+        data = await apiRequest(`order_status&id=${orderId}`, {
+          method: 'POST',
+          body: JSON.stringify({ status }),
+        });
+      }
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId ? { ...data.order, whatsapp: data.whatsapp } : o
         )
       );
-      const statsRes = await apiRequest('stats');
-      setStats(statsRes.stats);
+      if (getBackendMode() === 'firebase') {
+        setStats(computeFirebaseStats(products, orders.map((o) => o.id === orderId ? data.order : o)));
+      } else {
+        const statsRes = await apiRequest('stats');
+        setStats(statsRes.stats);
+      }
       onNotify(`Order marked ${STATUS_LABELS[status]}`);
     } catch (err) {
       onNotify(err.message);
@@ -196,10 +281,18 @@ export default function AdminPanel({
       return;
     }
     try {
-      await apiRequest(`orders&id=${order.id}`, { method: 'DELETE' });
+      if (getBackendMode() === 'firebase') {
+        await deleteFirebaseOrder(order);
+      } else {
+        await apiRequest(`orders&id=${order.id}`, { method: 'DELETE' });
+      }
       setOrders((prev) => prev.filter((o) => o.id !== order.id));
-      const statsRes = await apiRequest('stats');
-      setStats(statsRes.stats);
+      if (getBackendMode() === 'firebase') {
+        setStats(computeFirebaseStats(products, orders.filter((o) => o.id !== order.id)));
+      } else {
+        const statsRes = await apiRequest('stats');
+        setStats(statsRes.stats);
+      }
       onNotify(`Deleted order ${order.order_code}`);
     } catch (err) {
       onNotify(err.message);
@@ -235,8 +328,13 @@ export default function AdminPanel({
     if (!file) return;
     setUploadingImage(true);
     try {
-      const res = await uploadProductImage(file);
-      setProductForm((prev) => ({ ...prev, image_url: res.image_url }));
+      if (getBackendMode() === 'firebase') {
+        const imageUrl = await compressImageToDataUrl(file);
+        setProductForm((prev) => ({ ...prev, image_url: imageUrl }));
+      } else {
+        const res = await uploadProductImage(file);
+        setProductForm((prev) => ({ ...prev, image_url: res.image_url }));
+      }
       onNotify('Image uploaded!');
     } catch (err) {
       onNotify(err.message);
@@ -268,16 +366,24 @@ export default function AdminPanel({
     };
     try {
       if (productForm.id) {
-        await apiRequest(`products&id=${productForm.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
+        if (getBackendMode() === 'firebase') {
+          await updateFirebaseProduct(productForm.id, payload);
+        } else {
+          await apiRequest(`products&id=${productForm.id}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          });
+        }
         onNotify('Product updated');
       } else {
-        await apiRequest('products', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+        if (getBackendMode() === 'firebase') {
+          await createFirebaseProduct(payload);
+        } else {
+          await apiRequest('products', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
         onNotify('Product added');
       }
       setProductModalOpen(false);
@@ -292,17 +398,28 @@ export default function AdminPanel({
 
   async function handleToggleAvailability(product) {
     try {
-      await apiRequest(`products&id=${product.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ available: !product.available }),
-      });
+      if (getBackendMode() === 'firebase') {
+        await updateFirebaseProduct(product.id, { available: !product.available });
+      } else {
+        await apiRequest(`products&id=${product.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ available: !product.available }),
+        });
+      }
       setProducts((prev) =>
         prev.map((p) =>
           p.id === product.id ? { ...p, available: !p.available } : p
         )
       );
-      const statsRes = await apiRequest('stats');
-      setStats(statsRes.stats);
+      if (getBackendMode() === 'firebase') {
+        setStats(computeFirebaseStats(
+          products.map((p) => p.id === product.id ? { ...p, available: !p.available } : p),
+          orders
+        ));
+      } else {
+        const statsRes = await apiRequest('stats');
+        setStats(statsRes.stats);
+      }
       onStoreChanged();
       onNotify(
         `${product.name} marked ${!product.available ? 'in stock' : 'sold out'}`
@@ -317,10 +434,18 @@ export default function AdminPanel({
       return;
     }
     try {
-      await apiRequest(`products&id=${product.id}`, { method: 'DELETE' });
+      if (getBackendMode() === 'firebase') {
+        await deleteFirebaseProduct(product.id);
+      } else {
+        await apiRequest(`products&id=${product.id}`, { method: 'DELETE' });
+      }
       setProducts((prev) => prev.filter((p) => p.id !== product.id));
-      const statsRes = await apiRequest('stats');
-      setStats(statsRes.stats);
+      if (getBackendMode() === 'firebase') {
+        setStats(computeFirebaseStats(products.filter((p) => p.id !== product.id), orders));
+      } else {
+        const statsRes = await apiRequest('stats');
+        setStats(statsRes.stats);
+      }
       onStoreChanged();
       onNotify(`Deleted ${product.name}`);
     } catch (err) {
@@ -332,10 +457,12 @@ export default function AdminPanel({
     e.preventDefault();
     setSavingSettings(true);
     try {
-      const res = await apiRequest('settings', {
-        method: 'PUT',
-        body: JSON.stringify(settingsForm),
-      });
+      const res = getBackendMode() === 'firebase'
+        ? await saveFirebaseSettings(settingsForm)
+        : await apiRequest('settings', {
+            method: 'PUT',
+            body: JSON.stringify(settingsForm),
+          });
       setSettingsForm(res.settings);
       onStoreChanged();
       onNotify('Store settings saved!');
@@ -351,10 +478,14 @@ export default function AdminPanel({
     setPwError('');
     setPwMessage('');
     try {
-      await apiRequest('change_password', {
-        method: 'POST',
-        body: JSON.stringify(pwForm),
-      });
+      if (getBackendMode() === 'firebase') {
+        await changeFirebasePassword(pwForm);
+      } else {
+        await apiRequest('change_password', {
+          method: 'POST',
+          body: JSON.stringify(pwForm),
+        });
+      }
       setPwForm({ current_password: '', new_password: '' });
       setPwMessage('Password updated successfully.');
     } catch (err) {
@@ -427,6 +558,60 @@ export default function AdminPanel({
           <div className="admin-auth-card">
             <p className="muted-copy">Connecting to backend API...</p>
           </div>
+        ) : staticHostOnly ? (
+          <div className="admin-auth-card">
+            <span className="eyebrow-tag">
+              {isFirebaseConfigured() ? 'Static Hosting Mode' : 'Firebase Setup Required'}
+            </span>
+            <h2>{isFirebaseConfigured() ? 'Admin Needs a Live Backend' : 'Connect Firebase to Enable Admin'}</h2>
+            <p className="muted-copy">
+              {isFirebaseConfigured()
+                ? 'This static site needs a live backend for the Admin dashboard.'
+                : 'Firebase web configuration is missing, so Admin authentication and Firestore cannot start.'}
+            </p>
+            <div className="setup-checklist">
+              <p><strong>How to use the Admin Dashboard:</strong></p>
+              <ol>
+                {isFirebaseConfigured() ? (
+                  <>
+                    <li>
+                      <strong>Locally (XAMPP):</strong> Start Apache &amp; MySQL, import{' '}
+                      <code>database.sql</code> (or run <code>migrate_full_stack.sql</code>),
+                      and open <code>http://localhost/margie-crochets/#admin</code>.
+                    </li>
+                    <li>
+                      <strong>Online:</strong> Host the <code>api/</code> folder and MySQL
+                      database on a PHP server, set <code>MARGIE_ALLOWED_ORIGINS</code> there,
+                      then add <code>VITE_API_URL</code> to your frontend hosting settings and
+                      redeploy.
+                    </li>
+                  </>
+                ) : (
+                  <>
+                    <li>
+                      Open Firebase Console &rarr; <strong>Project settings</strong> &rarr;
+                      {' '}<strong>Your apps</strong> &rarr; select your Web app.
+                    </li>
+                    <li>
+                      Copy the <strong>firebaseConfig</strong> API key, auth domain, project ID,
+                      storage bucket, messaging sender ID, and app ID.
+                    </li>
+                    <li>
+                      Add them as <strong>VITE_FIREBASE_*</strong> GitHub Actions secrets, then
+                      rerun the GitHub Pages deployment.
+                    </li>
+                  </>
+                )}
+              </ol>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              onClick={onBackToStore}
+            >
+              ← Back to Storefront
+            </button>
+          </div>
         ) : backendOffline ? (
           <div className="admin-auth-card">
             <span className="eyebrow-tag">Backend Offline</span>
@@ -453,7 +638,7 @@ export default function AdminPanel({
             <p className="muted-copy">
               {hasAdmin
                 ? 'Sign in to manage customer orders, products, prices, and photos.'
-                : 'No admin account exists yet in MySQL. Create yours below (this setup form locks automatically afterwards).'}
+                : 'No admin account exists yet. Create yours below (this setup form locks automatically afterwards).'}
             </p>
 
             {authError && (
@@ -1115,7 +1300,7 @@ export default function AdminPanel({
                 />
                 {productForm.image_url && (
                   <img
-                    src={productForm.image_url}
+                    src={resolveAssetUrl(productForm.image_url)}
                     alt="Preview"
                     className="admin-upload-preview"
                   />

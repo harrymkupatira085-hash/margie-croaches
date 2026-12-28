@@ -1,9 +1,12 @@
+import { isFirebaseConfigured } from './firebase.js';
+
 export function getApiBase() {
   const envUrl = import.meta.env.VITE_API_URL;
   return (envUrl && envUrl.trim()) ? envUrl.trim().replace(/\/+$/, '') : './api';
 }
 
 export function isStaticOnlyHost() {
+  if (isFirebaseConfigured()) return false;
   const envUrl = import.meta.env.VITE_API_URL;
   if (envUrl && /^https?:\/\//i.test(envUrl.trim())) return false;
   if (typeof window === 'undefined') return false;
@@ -14,6 +17,34 @@ export function isStaticOnlyHost() {
     host.endsWith('.netlify.app') ||
     host.endsWith('.pages.dev')
   );
+}
+
+export function getBackendMode() {
+  if (isFirebaseConfigured()) return 'firebase';
+  if (isStaticOnlyHost()) return 'static';
+  return 'php';
+}
+
+export function resolveAssetUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('./api/uploads/')) {
+    const apiBase = getApiBase();
+    if (/^https?:\/\//i.test(apiBase)) {
+      return `${apiBase}/${raw.replace(/^\.\/api\//, '')}`;
+    }
+  }
+  return raw;
+}
+
+export function normalizeProductAssets(product) {
+  if (!product) return product;
+  const resolved = resolveAssetUrl(product.image || product.image_url || '');
+  return {
+    ...product,
+    image: resolved,
+    image_url: resolved,
+  };
 }
 
 export async function apiRequest(action, options = {}) {

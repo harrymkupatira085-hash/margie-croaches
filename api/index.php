@@ -9,9 +9,21 @@ $allowedOrigins = [
     'http://127.0.0.1',
     'http://localhost',
 ];
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-if (in_array($origin, $allowedOrigins, true)) {
+$envOrigins = getenv('MARGIE_ALLOWED_ORIGINS') ?: '';
+if ($envOrigins !== '') {
+    foreach (explode(',', $envOrigins) as $candidate) {
+        $normalized = rtrim(trim($candidate), '/');
+        if ($normalized !== '' && !in_array($normalized, $allowedOrigins, true)) {
+            $allowedOrigins[] = $normalized;
+        }
+    }
+}
+
+$origin = rtrim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''), '/');
+$isAllowedOrigin = $origin !== '' && in_array($origin, $allowedOrigins, true);
+if ($isAllowedOrigin) {
     header("Access-Control-Allow-Origin: $origin");
+    header('Vary: Origin');
     header('Access-Control-Allow-Credentials: true');
     header('Access-Control-Allow-Headers: Content-Type');
     header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
@@ -21,13 +33,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     exit;
 }
 
-$isHttps = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+$forwardedProto = strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''));
+$isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || $forwardedProto === 'https';
+$originHost = $isAllowedOrigin ? (string) (parse_url($origin, PHP_URL_HOST) ?? '') : '';
+$serverHost = strtolower((string) preg_replace('/:\d+$/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')));
+$isCrossOrigin = $isAllowedOrigin && $originHost !== '' && strtolower($originHost) !== $serverHost;
+$useCrossSiteCookie = $isCrossOrigin && $isHttps;
+
 session_set_cookie_params([
     'lifetime' => 0,
     'path' => '/',
     'httponly' => true,
-    'samesite' => 'Lax',
-    'secure' => $isHttps,
+    'samesite' => $useCrossSiteCookie ? 'None' : 'Lax',
+    'secure' => $useCrossSiteCookie ? true : $isHttps,
 ]);
 session_start();
 

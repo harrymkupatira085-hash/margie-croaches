@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { apiRequest, isStaticOnlyHost } from '../utils/api.js';
+import { apiRequest, getBackendMode } from '../utils/api.js';
+import { placeFirebaseOrder } from '../utils/firebaseApi.js';
 import {
   buildOrderMessage,
   buildWhatsAppUrl,
@@ -82,7 +83,9 @@ export default function CheckoutModal({
     setError('');
     setSubmitting(true);
 
-    if (isStaticOnlyHost()) {
+    const mode = getBackendMode();
+
+    if (mode === 'static') {
       const message = buildOrderMessage({
         items,
         customerName: cleanName,
@@ -102,6 +105,33 @@ export default function CheckoutModal({
         url,
       });
       setSubmitting(false);
+      return;
+    }
+
+    if (mode === 'firebase') {
+      try {
+        const data = await placeFirebaseOrder({
+          items,
+          customerName: cleanName,
+          contact: cleanContact,
+          paymentMethod,
+          deliveryLocation: cleanLocation,
+          orderNotes,
+          store,
+        });
+        setSubmitted({
+          saved: true,
+          orderCode: data.order_code,
+          message: data.message,
+          url: data.whatsapp,
+        });
+        onClearCart();
+        onNotify(`Order ${data.order_code} saved!`);
+      } catch (err) {
+        setError(err.message || 'Could not save order. Please try again.');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
